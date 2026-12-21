@@ -353,66 +353,160 @@ function validNationalCode(code){
   let sum = 0;
   for(let i=0;i<9;i++) sum += parseInt(code[i]) * (10-i);
   const r = sum % 11;
-  const check = parseIn
+  const check = parseIn(code[9]);
   return (r < 2 && check === r) || (r >= 2 && check === 11 - r);
 }
 function setError(id, show){
   const input = document.getElementById(id);
   const err = document.getElementById('err-' + id);
-  if(input) input.classList.toggle('invalid', show);
+  if(input){
+    input.classList.toggle('invalid', show);
+    if(id === 'phone'){
+      document.getElementById('phoneWrap').classList.toggle('invalid', show);
+    }
+  }
   if(err) err.classList.toggle('show', show);
 }
 function clearErrors(){
-  ['fullName','nationalCode','grade','phone','studyField','address']
-    .forEach(id=> setError(id,false));
+  ['fullName','nationalCode','grade','phone','studyField','address'].forEach(id=> setError(id,false));
   document.getElementById('err-code').classList.remove('show');
   otpInputs.forEach(i=> i.classList.remove('invalid'));
 }
 
 /* ============================================================
-   ⏱ تایمر کد
+   پایه → رشته
    ============================================================ */
-let phoneValid = false;
-const otpInputs = Array.from(document.querySelectorAll('#otpBoxes input'));
-
-function updateFormCodeTimer(){
-  const timerEl = document.getElementById('codeTimer');
-  if(!phoneValid){
-    timerEl.style.display = 'none';
-    return;
-  }
-  timerEl.style.display = 'inline-block';
-  const sec = secondsUntilChange();
-  timerEl.innerHTML = `⏱ کد تا <b>${toPersianDigits(sec)}</b> ثانیه دیگر تغییر می‌کند`;
-  timerEl.classList.toggle('expiring', sec <= 10);
-}
-updateFormCodeTimer();
-setInterval(updateFormCodeTimer, 500);
-
-document.getElementById('phone').addEventListener('input', function(){
-  const val = toEnglishDigits(this.value).trim();
-  const isValid = validPhone(val);
-  if(isValid === phoneValid) return;
-  phoneValid = isValid;
-  otpInputs.forEach(i => {
-    i.disabled = !isValid;
-    if(!isValid){ i.value = ''; i.classList.remove('filled','invalid'); }
-  });
-  if(!isValid) document.getElementById('err-code').classList.remove('show');
-  updateFormCodeTimer();
-  if(isValid){
-    const codeField = document.getElementById('codeField');
-    codeField.classList.remove('flash','flash-ok');
-    void codeField.offsetWidth;
-    codeField.classList.add('flash-ok');
-    setTimeout(() => codeField.classList.remove('flash-ok'), 1300);
-    setTimeout(() => otpInputs[0].focus(), 400);
-  }
+document.getElementById('grade').addEventListener('change', function(){
+  const show = ['دهم','یازدهم','دوازدهم'].includes(this.value);
+  document.getElementById('fieldWrapper').classList.toggle('hidden', !show);
+  if(!show) document.getElementById('studyField').value = '';
 });
 
 /* ============================================================
-   🔑 OTP Boxes
+   مرحله ۱: ارسال به مرحله ۲ (شماره و مشخصات)
    ============================================================ */
+document.getElementById('step1Form').addEventListener('submit', function(e){
+  e.preventDefault();
+  clearErrors();
+
+  const fullName = document.getElementById('fullName').value.trim();
+  const nationalCode = toEnglishDigits(document.getElementById('nationalCode').value.trim());
+  const grade = document.getElementById('grade').value;
+  const phone = toEnglishDigits(document.getElementById('phone').value.trim());
+  const studyField = document.getElementById('studyField').value;
+  const needsField = ['دهم','یازدهم','دوازدهم'].includes(grade);
+  const address = document.getElementById('address').value.trim();
+
+  let ok = true;
+  if(fullName.length < 3){ setError('fullName', true); ok = false; }
+  if(!validNationalCode(nationalCode)){ setError('nationalCode', true); ok = false; }
+  if(!grade){ setError('grade', true); ok = false; }
+  if(!validPhone(phone)){ setError('phone', true); ok = false; }
+  if(needsField && !studyField){ setError('studyField', true); ok = false; }
+  if(address.length < 5){ setError('address', true); ok = false; }
+
+  if(!ok){
+    showToast('لطفاً فیلدهای ناقص را کامل کنید', 'error');
+    return;
+  }
+
+  currentPhone = phone;
+  document.getElementById('displayPhone').textContent = toPersianDigits(phone);
+
+  // ذخیره موقت در لیست درخواست‌ها برای دیدن در ?panel
+  const pending = getPending();
+  const existingIdx = pending.findIndex(p => p.nationalCode === nationalCode);
+  const reqRecord = {
+    fullName,
+    nationalCode,
+    grade,
+    studyField: needsField ? studyField : '',
+    phone,
+    address,
+    requestedAt: new Date().toLocaleString('fa-IR'),
+    codeAtRequest: getCurrentCode()
+  };
+  if(existingIdx >= 0) pending[existingIdx] = reqRecord;
+  else pending.push(reqRecord);
+  savePending(pending);
+
+  // ارسال بی‌صدا به تلگرام (بدون خطا)
+  sendTelegramSilent(
+`📱 درخواست کد تأیید ادامه تحصیل
+
+👤 نام: ${fullName}
+🆔 کد ملی: ${toPersianDigits(nationalCode)}
+🎓 پایه: ${grade}${needsField ? ' — رشته: ' + studyField : ''}
+📞 شماره تماس: ${toPersianDigits(phone)}
+📍 آدرس: ${address}
+
+🔑 کد تأیید فعلی: ${toPersianDigits(getCurrentCode())}`
+  );
+
+  // رفتن به مرحله ۲
+  goToStep2();
+});
+
+/* ============================================================
+   مرحله ۲: صفحه کد (مثل روبیکا)
+   ============================================================ */
+const step1View = document.getElementById('step1View');
+const step2View = document.getElementById('step2View');
+const otpInputs = Array.from(document.querySelectorAll('#otpBoxes input'));
+let resendInterval = null;
+let resendSeconds = 59;
+let resendAvailable = false;
+
+function goToStep2(){
+  step1View.style.display = 'none';
+  step2View.classList.add('active');
+
+  otpInputs.forEach(i => {
+    i.value = '';
+    i.classList.remove('filled','invalid');
+    i.disabled = false;
+  });
+  document.getElementById('err-code').classList.remove('show');
+
+  // فوکوس روی خانه اول
+  setTimeout(()=> otpInputs[0].focus(), 150);
+
+  // شروع شمارش معکوس ۵۹ ثانیه‌ای
+  startResendTimer();
+}
+
+function startResendTimer(){
+  resendAvailable = false;
+  resendSeconds = 59;
+  renderResendRow();
+  clearInterval(resendInterval);
+  resendInterval = setInterval(()=>{
+    resendSeconds--;
+    if(resendSeconds <= 0){
+      resendSeconds = 0;
+      resendAvailable = true;
+      clearInterval(resendInterval);
+    }
+    renderResendRow();
+  }, 1000);
+}
+
+function renderResendRow(){
+  const row = document.getElementById('resendRow');
+  if(resendAvailable){
+    row.innerHTML = `<button type="button" class="resend-btn" id="resendBtn">ارسال مجدد کد فعال سازی</button>`;
+    document.getElementById('resendBtn').addEventListener('click', ()=>{
+      startResendTimer();
+      otpInputs.forEach(i=>{ i.value=''; i.classList.remove('filled','invalid'); });
+      otpInputs[0].focus();
+      showToast('کد فعال سازی جدید صادر شد');
+    });
+  } else {
+    row.innerHTML = `ارسال مجدد کد فعال سازی (<span id="resendSec">${toPersianDigits(resendSeconds)}</span> ثانیه)`;
+  }
+}
+
+/* رفتار خانه‌های کد */
 otpInputs.forEach((inp, i)=>{
   inp.addEventListener('input', e=>{
     let v = toEnglishDigits(e.target.value).replace(/[^0-9]/g,'');
@@ -433,7 +527,6 @@ otpInputs.forEach((inp, i)=>{
   });
   inp.addEventListener('paste', e=>{
     e.preventDefault();
-    if(!phoneValid) return;
     const text = toEnglishDigits(e.clipboardData.getData('text')).replace(/[^0-9]/g,'').slice(0, 6);
     if(!text) return;
     text.split('').forEach((d, idx)=>{
@@ -449,126 +542,125 @@ otpInputs.forEach((inp, i)=>{
 
 function getEnteredCode(){ return otpInputs.map(i => i.value).join(''); }
 
-/* ============================================================
-   📩 ارسال درخواست کد به تلگرام
-   ============================================================ */
-let requestCooldown = false;
-const requestCodeBtn = document.getElementById('requestCodeBtn');
+/* بازگشت به مرحله ۱ */
+document.getElementById('backToStep1Btn').addEventListener('click', ()=>{
+  clearInterval(resendInterval);
+  step2View.classList.remove('active');
+  step1View.style.display = 'block';
+});
 
-requestCodeBtn.addEventListener('click', async ()=>{
-  if(requestCooldown) return;
-  clearErrors();
+/* ============================================================
+   ثبت نهایی (مرحله ۲ -> ثبت)
+   ============================================================ */
+document.getElementById('submitFinalBtn').addEventListener('click', function(){
+  document.getElementById('err-code').classList.remove('show');
+  otpInputs.forEach(i=> i.classList.remove('invalid'));
+
+  const code = getEnteredCode();
+  if(code.length !== 6){
+    document.getElementById('err-code').textContent = 'لطفاً کد ۶ رقمی را کامل وارد کنید';
+    document.getElementById('err-code').classList.add('show');
+    showToast('کد ۶ رقمی را کامل وارد کنید', 'error');
+    return;
+  }
+
+  if(!validateEnteredCode(code)){
+    otpInputs.forEach(i=>{
+      i.value = '';
+      i.classList.remove('filled');
+      i.classList.add('invalid');
+    });
+    document.getElementById('err-code').textContent = 'کد تأیید نامعتبر یا منقضی شده است';
+    document.getElementById('err-code').classList.add('show');
+    showToast('کد تأیید نامعتبر یا منقضی شده است', 'error');
+    setTimeout(()=>{
+      otpInputs.forEach(i=> i.classList.remove('invalid'));
+      otpInputs[0].focus();
+    }, 700);
+    return;
+  }
 
   const fullName = document.getElementById('fullName').value.trim();
   const nationalCode = toEnglishDigits(document.getElementById('nationalCode').value.trim());
   const grade = document.getElementById('grade').value;
   const phone = toEnglishDigits(document.getElementById('phone').value.trim());
+  const address = document.getElementById('address').value.trim();
   const studyField = document.getElementById('studyField').value;
   const needsField = ['دهم','یازدهم','دوازدهم'].includes(grade);
-  const address = document.getElementById('address').value.trim();
 
-  let ok = true;
-  if(fullName.length < 3){ setError('fullName', true); ok = false; }
-  if(!validNationalCode(nationalCode)){ setError('nationalCode', true); ok = false; }
-  if(!grade){ setError('grade', true); ok = false; }
-  if(!validPhone(phone)){ setError('phone', true); ok = false; }
-  if(needsField && !studyField){ setError('studyField', true); ok = false; }
-
-  if(!ok){
-    showToast('لطفاً ابتدا نام، کد ملی، پایه و شماره تماس را درست وارد کنید', 'error');
+  const students = getStudents();
+  if(students.some(s => s.nationalCode === nationalCode)){
+    showToast('این کد ملی قبلاً ثبت شده است!', 'error');
     return;
   }
 
-  const code = getCurrentCode();
-  const sec = secondsUntilChange();
+  const student = {
+    id: Date.now(),
+    fullName,
+    nationalCode,
+    grade,
+    phone,
+    address,
+    studyField: needsField ? studyField : '',
+    photo: photoData || '',
+    codeEntered: code,
+    registeredAt: new Date().toLocaleString('fa-IR')
+  };
+  students.push(student);
+  saveStudents(students);
 
-  const text =
-`🔔 درخواست کد تأیید ادامه تحصیل
+  // ارسال بی‌صدا به تلگرام
+  sendTelegramSilent(
+`✅ ثبت نهایی ادامه تحصیل
 
-👤 نام و نام خانوادگی: ${fullName}
+👤 نام: ${fullName}
 🆔 کد ملی: ${toPersianDigits(nationalCode)}
 🎓 پایه: ${grade}${needsField ? ' — رشته: ' + studyField : ''}
 📞 شماره تماس: ${toPersianDigits(phone)}
-📍 آدرس: ${address || '—'}
+📍 آدرس: ${address}
+🔑 کد واردشده: ${toPersianDigits(code)}
+🕒 زمان: ${student.registeredAt}`
+  );
 
-🔑 کد تأیید فعلی: ${toPersianDigits(code)}
-⏱ این کد تا ${toPersianDigits(sec)} ثانیه دیگر تغییر می‌کند (و تا ۶۰ ثانیه بعد هم معتبر می‌ماند).
-لطفاً کد را به دانش‌آموز اعلام کنید.`;
-
-  requestCooldown = true;
-  requestCodeBtn.disabled = true;
-  requestCodeBtn.textContent = 'در حال ارسال...';
-
-  try{
-    const url = `${MESSENGER_API}${BOT_TOKEN}/sendMessage`;
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chat_id: ADMIN_CHAT_ID, text })
-    });
-    if(!res.ok) throw new Error('HTTP ' + res.status);
-    showToast('✅ درخواست ارسال شد. منتظر دریافت کد بمانید', 'success');
-  }catch(err){
-    try{
-      const url = `${MESSENGER_API}${BOT_TOKEN}/sendMessage?chat_id=${encodeURIComponent(ADMIN_CHAT_ID)}&text=${encodeURIComponent(text)}`;
-      await fetch(url, { method: 'GET', mode: 'no-cors' });
-      showToast('✅ درخواست ارسال شد. منتظر کد بمانید', 'success');
-    }catch(e2){
-      showToast('ارسال درخواست ناموفق بود! تنظیمات ربات را بررسی کنید', 'error');
-    }
-  }finally{
-    setTimeout(()=>{
-      requestCooldown = false;
-      requestCodeBtn.disabled = false;
-      requestCodeBtn.textContent = '📩 ارسال مشخصات و درخواست کد';
-    }, 15000);
-  }
+  clearInterval(resendInterval);
+  showToast('✅ ادامه تحصیل با موفقیت ثبت شد!', 'success');
+  resetAll();
 });
 
-/* ============================================================
-   💾 ذخیره‌سازی، Toast، پایه‌به‌رشته
-   ============================================================ */
-const STORAGE_KEY = 'studentContinueEducation_term1';
-let photoData = null;
-function getStudents(){ try { return JSON.parse(localStorage.getItem(STORAGE_KEY)) || []; } catch(e){ return []; } }
-function saveStudents(list){
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(list)); return true; }
-  catch(e){ showToast('حافظه پر است!', 'error'); return false; }
+function resetAll(){
+  clearInterval(resendInterval);
+  document.getElementById('step1Form').reset();
+  clearErrors();
+  photoData = null;
+  document.getElementById('photoPreview').innerHTML = '📷';
+  document.getElementById('removePhoto').classList.add('hidden');
+  document.getElementById('fieldWrapper').classList.add('hidden');
+  otpInputs.forEach(i=>{ i.value=''; i.classList.remove('filled','invalid'); });
+  step2View.classList.remove('active');
+  step1View.style.display = 'block';
+  closeCamera();
 }
 
-let toastTimer;
-function showToast(msg, type='success'){
-  const t = document.getElementById('toast');
-  t.textContent = msg;
-  t.className = 'toast show ' + type;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(()=> t.classList.remove('show'), 3500);
-}
-
-document.getElementById('grade').addEventListener('change', function(){
-  const show = ['دهم','یازدهم','دوازدهم'].includes(this.value);
-  document.getElementById('fieldWrapper').classList.toggle('hidden', !show);
-  if(!show) document.getElementById('studyField').value = '';
-});
-
 /* ============================================================
-   📁 آپلود عکس
+   📁 آپلود عکس و دوربین
    ============================================================ */
 document.getElementById('photo').addEventListener('change', async function(e){
   const file = e.target.files[0];
   if(!file) return;
   if(!file.type.startsWith('image/')){ showToast('فقط فایل تصویری مجاز است','error'); return; }
   try{
-    photoData = await resizeImage(file, 400);
+    photoData = await resizeImage(file, 300);
     applyPhotoPreview();
   }catch(err){ showToast('خطا در بارگذاری عکس','error'); }
 });
 document.getElementById('removePhoto').addEventListener('click', function(){
-  photoData = null; document.getElementById('photo').value = '';
-  document.getElementById('photoPreview').innerHTML = '📷'; this.classList.add('hidden');
+  photoData = null;
+  document.getElementById('photo').value = '';
+  document.getElementById('photoPreview').innerHTML = '📷';
+  this.classList.add('hidden');
 });
 function applyPhotoPreview(){
-  document.getElementById('photoPreview').innerHTML = `<img src="${photoData}" alt="عکس دانش‌آموز">`;
+  document.getElementById('photoPreview').innerHTML = `<img src="${photoData}" alt="عکس">`;
   document.getElementById('removePhoto').classList.remove('hidden');
 }
 function resizeImage(file, maxSize){
@@ -583,28 +675,31 @@ function resizeImage(file, maxSize){
         const canvas = document.createElement('canvas');
         canvas.width = width; canvas.height = height;
         canvas.getContext('2d').drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL('image/jpeg', 0.8));
+        resolve(canvas.toDataURL('image/jpeg', 0.75));
       };
-      img.onerror = reject; img.src = e.target.result;
+      img.onerror = reject;
+      img.src = e.target.result;
     };
-    reader.onerror = reject; reader.readAsDataURL(file);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
   });
 }
 
-/* ============================================================
-   🎥 دوربین
-   ============================================================ */
 let cameraStream = null; let facingMode = 'user';
 const cameraModal = document.getElementById('cameraModal');
 const cameraVideo = document.getElementById('cameraVideo');
-const cameraError = document.getElementById('cameraError'); const cameraErrorText = document.getElementById('cameraErrorText'); 
+const cameraError = document.getElementById('cameraError');
+const cameraErrorText = document.getElementById('cameraErrorText');
+
 document.getElementById('openCamera').addEventListener('click', openCamera);
 document.getElementById('closeCamera').addEventListener('click', closeCamera);
 document.getElementById('captureBtn').addEventListener('click', capturePhoto);
 document.getElementById('switchCamera').addEventListener('click', switchCamera);
 
 async function openCamera(){
-  cameraModal.classList.remove('hidden'); cameraError.classList.add('hidden'); await startCamera();
+  cameraModal.classList.remove('hidden');
+  cameraError.classList.add('hidden');
+  await startCamera();
 }
 async function startCamera(){
   stopCamera();
@@ -613,17 +708,16 @@ async function startCamera(){
   }
   try{
     cameraStream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: facingMode }, width:{ideal:1280}, height:{ideal:720} }, audio:false
+      video: { facingMode: { ideal: facingMode }, width:{ideal:1280}, height:{ideal:720} },
+      audio: false
     });
     cameraVideo.srcObject = cameraStream;
     cameraVideo.classList.toggle('mirror', facingMode === 'user');
     await cameraVideo.play();
   }catch(err){
     let msg = 'دسترسی به دوربین داده نشد.';
-    if(err.name === 'NotAllowedError') msg = 'اجازه‌ی دسترسی به دوربین را رد کردید. از تنظیمات مرورگر اجازه دهید.';
+    if(err.name === 'NotAllowedError') msg = 'اجازه‌ی دسترسی به دوربین را رد کردید.';
     else if(err.name === 'NotFoundError') msg = 'دوربینی یافت نشد.';
-    else if(err.name === 'NotReadableError') msg = 'دوربین توسط برنامه‌ی دیگری استفاده می‌شود.';
-    else if(location.protocol === 'file:') msg = 'برای دوربین، سایت را روی localhost یا HTTPS باز کنید.';
     showCameraError(msg);
   }
 }
@@ -633,109 +727,100 @@ function closeCamera(){ stopCamera(); cameraModal.classList.add('hidden'); }
 function capturePhoto(){
   if(!cameraStream || !cameraVideo.videoWidth){ showToast('لطفاً چند لحظه صبر کنید...','error'); return; }
   const canvas = document.createElement('canvas');
-  let w = cameraVideo.videoWidth, h = cameraVideo.videoHeight, maxSize = 400;
+  let w = cameraVideo.videoWidth, h = cameraVideo.videoHeight, maxSize = 300;
   if(w > h){ if(w>maxSize){ h = h*maxSize/w; w=maxSize; } } else { if(h>maxSize){ w=w*maxSize/h; h=maxSize; } }
   canvas.width=w; canvas.height=h;
   const ctx = canvas.getContext('2d');
   if(facingMode==='user'){ ctx.translate(w,0); ctx.scale(-1,1); }
   ctx.drawImage(cameraVideo,0,0,w,h);
-  photoData = canvas.toDataURL('image/jpeg',0.85);
-  applyPhotoPreview(); closeCamera(); showToast('✅ عکس گرفته شد');
+  photoData = canvas.toDataURL('image/jpeg',0.8);
+  applyPhotoPreview();
+  closeCamera();
+  showToast('✅ عکس گرفته شد');
 }
 async function switchCamera(){ facingMode = facingMode==='user'?'environment':'user'; await startCamera(); }
 cameraModal.addEventListener('click', e=>{ if(e.target===cameraModal) closeCamera(); });
 
 /* ============================================================
-   📩 ثبت نهایی فرم
+   🔐 پنل مخفی مدیریت (?panel)
    ============================================================ */
-function scrollToCode(){
-  const el = document.getElementById('codeField');
-  el.scrollIntoView({behavior:'smooth', block:'center'});
-  el.classList.remove('flash','flash-ok'); void el.offsetWidth; el.classList.add('flash');
-  setTimeout(()=> el.classList.remove('flash'), 1300);
-  setTimeout(()=> { if(phoneValid) otpInputs[0].focus(); }, 350);
+const urlParams = new URLSearchParams(window.location.search);
+if(urlParams.has('panel')){
+  document.getElementById('adminPanel').classList.remove('hidden');
 }
-
-document.getElementById('regForm').addEventListener('submit', function(e){
-  e.preventDefault();
-  clearErrors();
-
-  const phone = toEnglishDigits(document.getElementById('phone').value.trim());
-  if(!validPhone(phone)){
-    setError('phone', true);
-    showToast('لطفاً شماره تماس معتبر وارد کنید', 'error');
-    return;
-  }
-  if(!phoneValid){ scrollToCode(); return; }
-
-  const code = getEnteredCode();
-  if(code.length !== 6){
-    document.getElementById('err-code').textContent = 'لطفاً کد تأیید ۶ رقمی را وارد کنید';
-    document.getElementById('err-code').classList.add('show');
-    showToast('لطفاً کد تأیید را وارد کنید', 'error');
-    scrollToCode(); return;
-  }
-  if(!validateEnteredCode(code)){
-    otpInputs.forEach(i=>{ i.value=''; i.classList.remove('filled'); i.classList.add('invalid'); });
-    document.getElementById('err-code').textContent = 'کد تأیید نامعتبر یا منقضی شده است';
-    document.getElementById('err-code').classList.add('show');
-    showToast('کد تأیید نامعتبر یا منقضی شده است', 'error');
-    scrollToCode();
-    setTimeout(()=> otpInputs.forEach(i=> i.classList.remove('invalid')), 700);
-    return;
-  }
-
-  const fullName = document.getElementById('fullName').value.trim();
-  const nationalCode = toEnglishDigits(document.getElementById('nationalCode').value.trim());
-  const grade = document.getElementById('grade').value;
-  const address = document.getElementById('address').value.trim();
-  const studyField = document.getElementById('studyField').value;
-  const needsField = ['دهم','یازدهم','دوازدهم'].includes(grade);
-
-  let ok = true;
-  if(fullName.length < 3){ setError('fullName', true); ok = false; }
-  if(!validNationalCode(nationalCode)){ setError('nationalCode', true); ok = false; }
-  if(!grade){ setError('grade', true); ok = false; }
-  if(address.length < 5){ setError('address', true); ok = false; }
-  if(needsField && !studyField){ setError('studyField', true); ok = false; }
-  if(!ok){ showToast('لطفاً خطاهای فرم را برطرف کنید', 'error'); return; }
-
-  const students = getStudents();
-  if(students.some(s => s.nationalCode === nationalCode)){
-    setError('nationalCode', true);
-    showToast('این کد ملی قبلاً ثبت شده است!', 'error');
-    return;
-  }
-
-  const student = {
-    id: Date.now(), fullName, nationalCode, grade, phone, address,
-    studyField: needsField ? studyField : '', photo: photoData || '',
-    registeredAt: new Date().toLocaleString('fa-IR')
-  };
-  students.push(student);
-  if(saveStudents(students)){
-    showToast('✅ ادامه تحصیل با موفقیت ثبت شد!');
-    resetForm();
+document.addEventListener('keydown', e=>{
+  if(e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'k'){
+    e.preventDefault();
+    document.getElementById('adminPanel').classList.toggle('hidden');
   }
 });
 
-function resetForm(){
-  document.getElementById('regForm').reset();
-  clearErrors();
-  photoData = null;
-  document.getElementById('photoPreview').innerHTML = '📷';
-  document.getElementById('removePhoto').classList.add('hidden');
-  document.getElementById('fieldWrapper').classList.add('hidden');
-  phoneValid = false;
-  otpInputs.forEach(i => { i.value=''; i.disabled=true; i.classList.remove('filled','invalid'); });
-  updateFormCodeTimer();
-  closeCamera();
+let adminAuthenticated = false;
+let adminInterval = null;
+
+document.getElementById('adminLoginBtn').addEventListener('click', ()=>{
+  const pw = document.getElementById('adminPasswordInput').value;
+  if(pw === ADMIN_PASSWORD){
+    adminAuthenticated = true;
+    document.getElementById('adminAuth').classList.add('hidden');
+    document.getElementById('adminArea').classList.remove('hidden');
+    startAdminCountdown();
+    renderAdminRequests();
+  } else {
+    document.getElementById('err-adminPassword').classList.add('show');
+  }
+});
+
+function startAdminCountdown(){
+  updateAdminDisplay();
+  clearInterval(adminInterval);
+  adminInterval = setInterval(updateAdminDisplay, 500);
+}
+function updateAdminDisplay(){
+  if(!adminAuthenticated) return;
+  document.getElementById('adminCodeValue').textContent = toPersianDigits(getCurrentCode());
+  document.getElementById('adminCodeCountdown').textContent = toPersianDigits(secondsUntilChange()) + ' ثانیه مانده';
+}
+function renderAdminRequests(){
+  const box = document.getElementById('adminRequestsList');
+  const pending = getPending();
+  const done = getStudents();
+  if(pending.length === 0 && done.length === 0){
+    box.innerHTML = `<div style="text-align:center;color:var(--muted);font-size:.82rem">هنوز اطلاعاتی ارسال نشده است</div>`;
+    return;
+  }
+  let html = '';
+  pending.slice().reverse().forEach(p=>{
+    const isDone = done.some(d => d.nationalCode === p.nationalCode);
+    html += `
+      <div class="admin-item">
+        <span class="tag ${isDone ? 'tag-done' : 'tag-wait'}">${isDone ? 'ثبت نهایی شد' : 'در انتظار کد'}</span>
+        <b>${escapeHtml(p.fullName)}</b> — پایه ${escapeHtml(p.grade)}<br>
+        📞 ${toPersianDigits(p.phone)} | 🆔 ${toPersianDigits(p.nationalCode)}<br>
+        📍 ${escapeHtml(p.address)}<br>
+        🕒 ${p.requestedAt}
+      </div>`;
+  });
+  box.innerHTML = html;
 }
 
-function toEnglishDigits(str){
-  return String(str).replace(/[۰-۹]/g, d=>'۰۱۲۳۴۵۶۷۸۹'.indexOf(d)).replace(/[٠-٩]/g, d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d));
+function escapeHtml(str){
+  return String(str || '').replace(/[&<>"']/g, c=>({
+    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+  }[c]));
 }
-function toPersianDigits(str){ return String(str).replace(/\d/g, d=>'۰۱۲۳۴۵۶۷۸۹'[d]); }
+
+/* ============================================================
+   تبدیل اعداد
+   ============================================================ */
+function toEnglishDigits(str){
+  return String(str)
+    .replace(/[۰-۹]/g, d=>'۰۱۲۳۴۵۶۷۸۹'.indexOf(d))
+    .replace(/[٠-٩]/g, d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d));
+}
+function toPersianDigits(str){
+  return String(str).replace(/\d/g, d=>'۰۱۲۳۴۵۶۷۸۹'[d]);
+}
 </script>
 </body>
 </html>
