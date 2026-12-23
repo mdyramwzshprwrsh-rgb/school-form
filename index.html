@@ -35,6 +35,9 @@
   input[type="text"]:focus, select:focus, textarea:focus {
     border-color: #008f5a; background: #fff;
   }
+  input:disabled, select:disabled, textarea:disabled {
+    background: #efefef; color: #666;
+  }
   textarea { min-height: 80px; resize: vertical; }
 
   .phone-box {
@@ -76,8 +79,14 @@
   .btn-cam { background: #4b4b4b; color: #fff; border: none; }
   .upload-note { font-size: 12px; color: #777; }
 
+  /* بخش کد ۶ رقمی: ابتدا مخفی است و بعد از ارسال مشخصات باز می‌شود */
   .code-section {
-    margin-top: 20px; padding-top: 16px; border-top: 1px solid #efefef;
+    display: none;
+    margin-top: 20px; padding: 14px;
+    border-top: 1px solid #efefef;
+    background: #f4fbf7;
+    border: 1px solid #ccebd9;
+    border-radius: 16px;
   }
   .code-input {
     text-align: center; font-size: 22px !important; font-weight: bold;
@@ -160,20 +169,22 @@
     <div class="upload-box">
       <div class="preview-box" id="previewBox">📷</div>
       <div class="upload-btns">
-        <label for="photoInput" class="btn-file">📁 انتخاب فایل</label>
-        <label for="cameraInput" class="btn-cam">📸 دوربین</label>
+        <label for="photoInput" class="btn-file" id="fileLabel">📁 انتخاب فایل</label>
+        <label for="cameraInput" class="btn-cam" id="camLabel">📸 دوربین</label>
       </div>
       <div class="upload-note">عکس دانش‌آموز – اختیاری</div>
       <input type="file" id="photoInput" class="file-input" accept="image/*">
       <input type="file" id="cameraInput" class="file-input" accept="image/*" capture="environment">
     </div>
 
-    <div class="code-section">
-      <label class="field-label" style="margin-top:0;">کد ۶ رقمی <span class="req">*</span></label>
+    <!-- این بخش ابتدا مخفی است و فقط بعد از ارسال موفق مشخصات باز می‌شود -->
+    <div id="codeSection" class="code-section">
+      <label class="field-label" style="margin-top:0;">کد ۶ رقمی (دریافتی از مدیر) <span class="req">*</span></label>
       <input type="text" id="trackingCodeInput" class="code-input" placeholder="------" maxlength="6" inputmode="numeric" autocomplete="off">
       <button type="button" id="verifyBtn" class="btn-verify" onclick="verifyCode()">تأیید و دریافت کد</button>
-      <div id="statusBox" class="status-box"></div>
     </div>
+
+    <div id="statusBox" class="status-box"></div>
 
     <div class="actions">
       <button type="button" class="btn-reset" onclick="resetForm()">پاک کردن</button>
@@ -185,9 +196,15 @@
 <div class="toast" id="toast"></div>
 
 <script>
-  // آدرس دقیق ورکر فعال شما:
   const WORKER_URL = 'https://amoozshscol.mdyramwzshprwrsh-4cb.workers.dev/';
   let photoDataUrl = null;
+  let formSubmitted = false;
+
+  function toEnglishDigits(str) {
+    return str
+      .replace(/[۰-۹]/g, function(d) { return String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)); })
+      .replace(/[٠-٩]/g, function(d) { return String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)); });
+  }
 
   function showToast(msg) {
     const t = document.getElementById('toast');
@@ -247,20 +264,33 @@
     e.target.value = '';
   });
 
+  function lockFormFields(lock) {
+    document.getElementById('fullname').disabled = lock;
+    document.getElementById('national_id').disabled = lock;
+    document.getElementById('grade').disabled = lock;
+    document.getElementById('phone').disabled = lock;
+    document.getElementById('address').disabled = lock;
+    document.getElementById('submitBtn').disabled = lock;
+  }
+
   function resetForm() {
     document.getElementById('regForm').reset();
     photoDataUrl = null;
+    formSubmitted = false;
+    lockFormFields(false);
     document.getElementById('previewBox').innerHTML = '📷';
-    document.getElementById('submitBtn').disabled = false;
+    document.getElementById('codeSection').style.display = 'none';
+    document.getElementById('trackingCodeInput').value = '';
+    document.getElementById('verifyBtn').disabled = false;
     setStatus('', '');
   }
 
   function getFormData() {
     return {
       fullname: document.getElementById('fullname').value.trim(),
-      national_id: document.getElementById('national_id').value.trim(),
+      national_id: toEnglishDigits(document.getElementById('national_id').value.trim()),
       grade: document.getElementById('grade').value,
-      phone: document.getElementById('phone').value.trim(),
+      phone: toEnglishDigits(document.getElementById('phone').value.trim()),
       address: document.getElementById('address').value.trim()
     };
   }
@@ -274,15 +304,25 @@
     return true;
   }
 
+  // مرحله ۱: ارسال مشخصات به مدیر و دریافت کد
   document.getElementById('regForm').addEventListener('submit', async function(e) {
     e.preventDefault();
+    if (formSubmitted) return;
+
     const btn = document.getElementById('submitBtn');
     btn.disabled = true;
 
     const f = getFormData();
     if (!validateForm(f)) { btn.disabled = false; return; }
 
-    const payload = { action: 'submit', fullname: f.fullname, national_id: f.national_id, grade: f.grade, phone: f.phone, address: f.address };
+    const payload = {
+      action: 'submit',
+      fullname: f.fullname,
+      national_id: f.national_id,
+      grade: f.grade,
+      phone: f.phone,
+      address: f.address
+    };
     if (photoDataUrl) payload.photo = photoDataUrl;
 
     try {
@@ -294,11 +334,15 @@
       const result = await res.json();
 
       if (result.ok) {
-        showToast('اطلاعات ارسال شد ✅');
-        setStatus('اطلاعات ثبت شد. کد ۶ رقمی برای مدیر ارسال شد؛ پس از دریافت کد از مدیر، آن را در کادر بالا وارد کرده و «تأیید و دریافت کد» را بزنید.', 'info');
+        formSubmitted = true;
+        lockFormFields(true); // قفل شدن مشخصات تا دوباره ارسال نشود
+        showToast('مشخصات برای مدیر ارسال شد ✅');
+        setStatus('مشخصات شما برای مدیر ثبت شد. اکنون کد ۶ رقمی که از مدیر دریافت می‌کنید را در کادر زیر وارد کرده و «تأیید و دریافت کد» را بزنید.', 'info');
+        document.getElementById('codeSection').style.display = 'block';
+        document.getElementById('codeSection').scrollIntoView({ behavior: 'smooth' });
       } else {
         btn.disabled = false;
-        showToast('خطا در ارسال: ' + (result.description || 'مشخص نیست'));
+        showToast('خطا در ارسال: ' + (result.description || 'مشخص ناشناخته'));
       }
     } catch (err) {
       btn.disabled = false;
@@ -306,9 +350,15 @@
     }
   });
 
+  // مرحله ۲: تأیید کد ۶ رقمی که مدیر به دانش‌آموز داده
   async function verifyCode() {
+    if (!formSubmitted) {
+      setStatus('ابتدا باید مشخصات فرم را پر کرده و دکمه سبز را بزنید.', 'err');
+      return;
+    }
+
     const btn = document.getElementById('verifyBtn');
-    const code = document.getElementById('trackingCodeInput').value.trim();
+    const code = toEnglishDigits(document.getElementById('trackingCodeInput').value.trim());
 
     if (!/^\d{6}$/.test(code)) {
       setStatus('لطفاً کد ۶ رقمی را کامل و فقط عدد وارد کنید.', 'err');
@@ -338,12 +388,13 @@
         setStatus('✅ کد ۶ رقمی تأیید شد و ثبت‌نام شما تکمیل گردید.', 'ok');
         showToast('کد تأیید شد ✅');
       } else {
+        btn.disabled = false;
         setStatus('خطا در تأیید کد، دوباره تلاش کنید.', 'err');
       }
     } catch (err) {
+      btn.disabled = false;
       setStatus('خطای شبکه در تأیید کد.', 'err');
     }
-    btn.disabled = false;
   }
 </script>
 </body>
